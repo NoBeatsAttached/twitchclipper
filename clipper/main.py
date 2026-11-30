@@ -107,17 +107,61 @@ def probe(path):
 
 # ---------------------------------------------------------------- downloads
 
+def tdl_exe():
+    exe = os.environ.get("TDL", str(ROOT / "tdl" / "TwitchDownloaderCLI"))
+    return exe if Path(exe).exists() else None
+
+
+def tdl_auth():
+    tok = os.environ.get("TWITCH_OAUTH", "").strip()
+    return ["--oauth", tok] if tok else []
+
+
 def get_info(vid):
-    r = run(["yt-dlp", "-J", "--no-warnings", vod_url(vid)], capture_output=True, text=True)
-    return json.loads(r.stdout)
+    try:
+        r = run(["yt-dlp", "-J", "--no-warnings", vod_url(vid)], capture_output=True, text=True)
+        return json.loads(r.stdout)
+    except subprocess.CalledProcessError as e:
+        log("yt-dlp couldn't read the VOD info:\n" + (e.stderr or "")[-1500:])
+    except Exception as e:
+        log("yt-dlp info failed:", e)
+    exe = tdl_exe()
+    if exe:
+        try:
+            r = run([exe, "info", "--id", vid, "--format", "raw"] + tdl_auth(), capture_output=True, text=True)
+            m = re.search(r"\{.*\}", r.stdout, re.S)
+            d = json.loads(m.group(0)) if m else {}
+            v = (d.get("data") or {}).get("video") or d
+            return {"title": v.get("title") or f"VOD {vid}", "duration": v.get("lengthSeconds") or 0}
+        except Exception as e:
+            log("TwitchDownloader info failed too:", e)
+    return {"title": f"VOD {vid}", "duration": 0}
+
+
+def ytdlp_or_tdl(ytdlp_args, tdl_args, label):
+    """Try yt-dlp first; if Twitch blocks it, fall back to TwitchDownloaderCLI."""
+    try:
+        run(["yt-dlp", "--no-warnings", "--no-part"] + ytdlp_args, capture_output=True, text=True)
+        return True
+    except subprocess.CalledProcessError as e:
+        log(f"yt-dlp failed on {label}:\n" + (e.stderr or "")[-1500:])
+    exe = tdl_exe()
+    if not exe:
+        sys.exit(f"Couldn't download {label}: yt-dlp failed and TwitchDownloaderCLI isn't installed.")
+    log(f"falling back to TwitchDownloaderCLI for {label}")
+    r = run([exe, "videodownload"] + tdl_args + tdl_auth(), capture_output=True, text=True, check=False)
+    if r.returncode != 0:
+        sys.exit(f"Couldn't download {label}. TwitchDownloaderCLI said:\n{(r.stdout + r.stderr)[-2000:]}\n"
+                 "If this VOD is subscriber-only, add a TWITCH_OAUTH secret (see README).")
+    return True
 
 
 def download_audio(vid):
     have = list(WORK.glob("audio.*"))
     if have:
         return have[0]
-    run(["yt-dlp", "--no-warnings", "--no-part", "-f", "Audio_Only/bestaudio/worst",
-         "-o", str(WORK / "audio.%(ext)s"), vod_url(vid)])
+    ytdlp_or_tdl(["-f", "Audio_Only/bestaudio/worst", "-o", str(WORK / "audio.%(ext)s"), vod_url(vid)],
+                 ["--id", vid, "-q", "Audio", "-o", str(WORK / "audio.mp4")], "the VOD audio")
     return next(WORK.glob("audio.*"))
 
 
@@ -125,8 +169,8 @@ def download_chat(vid):
     path = WORK / "chat.json"
     if path.exists():
         return path
-    exe = os.environ.get("TDL", str(ROOT / "tdl" / "TwitchDownloaderCLI"))
-    if not Path(exe).exists():
+    exe = tdl_exe()
+    if not exe:
         log("Chat downloader not found - scoring on audio only.")
         return None
     try:
@@ -140,10 +184,11 @@ def download_chat(vid):
 def download_section(vid, a, b, idx):
     for f in WORK.glob(f"src_{idx:02d}.*"):
         f.unlink()
-    run(["yt-dlp", "--no-warnings", "--no-part",
-         "-f", "1080p60/1080p/1080p30/best[height<=1080]/best",
-         "--download-sections", f"*{a:.2f}-{b:.2f}",
-         "-o", str(WORK / f"src_{idx:02d}.%(ext)s"), vod_url(vid)])
+    ytdlp_or_tdl(["-f", "1080p60/1080p/1080p30/best[height<=1080]/best",
+                  "--download-sections", f"*{a:.2f}-{b:.2f}",
+                  "-o", str(WORK / f"src_{idx:02d}.%(ext)s"), vod_url(vid)],
+                 ["--id", vid, "-q", "1080p60", "-b", f"{int(a)}s", "-e", f"{int(math.ceil(b))}s",
+                  "-o", str(WORK / f"src_{idx:02d}.mp4")], f"clip {idx}")
     return next(WORK.glob(f"src_{idx:02d}.*"))
 
 

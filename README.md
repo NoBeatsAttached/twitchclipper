@@ -39,3 +39,7 @@ Take a screenshot of your stream. Measure your face cam and your main content as
 - A single run can last up to 6 hours, which covers VODs up to about 12 hours. For longer streams, run it twice with different **window** values.
 - The VOD has to still be up on Twitch. Subscriber-only VODs won't download.
 - If the chat download fails, it scores on audio alone.
+
+## Subscriber-only VODs
+
+Add your Twitch OAuth token as a repo secret named `TWITCH_OAUTH` (Settings → Secrets and variables → Actions). That lets TwitchDownloaderCLI grab VODs only subs can watch.

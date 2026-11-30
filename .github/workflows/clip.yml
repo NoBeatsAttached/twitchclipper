@@ -50,6 +50,7 @@ jobs:
       WINDOW: ${{ inputs.window }}
       DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "1"
       WHISPER_MODEL: small
+      TWITCH_OAUTH: ${{ secrets.TWITCH_OAUTH }}
     steps:
       - uses: actions/checkout@v4
 
@@ -71,7 +72,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg fonts-dejavu-core > /dev/null
           pip install -q -r requirements.txt
-          pip install -q -U yt-dlp
+          pip install -q -U --pre "yt-dlp[default]"
           mkdir -p fonts tdl
           curl -fsSL -o fonts/Anton-Regular.ttf https://github.com/google/fonts/raw/main/ofl/anton/Anton-Regular.ttf || echo "font download failed, using DejaVu"
           if gh release download -R lay295/TwitchDownloader -p '*CLI*Linux-x64.zip' -D tdl; then
