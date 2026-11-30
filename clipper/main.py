@@ -363,11 +363,10 @@ def transcribe(audio, a, b, lang):
         name = os.environ.get("WHISPER_MODEL", "small")
         log("loading whisper", name)
         _model = WhisperModel(name, device="cpu", compute_type="int8")
-    wav = WORK / "tmp.wav"
     a = max(0, a)
-    run(["ffmpeg", "-v", "error", "-y", "-ss", f"{a:.3f}", "-t", f"{b - a:.3f}", "-i", audio,
-         "-ac", "1", "-ar", "16000", wav])
-    segs, _ = _model.transcribe(str(wav), language=lang or None, vad_filter=True, word_timestamps=True,
+    # hand whisper raw samples (ffmpeg-decoded) so it never touches PyAV's file reader
+    samples = pcm(audio, ss=a, dur=b - a, rate=16000)
+    segs, _ = _model.transcribe(samples, language=lang or None, vad_filter=True, word_timestamps=True,
                                 beam_size=1, condition_on_previous_text=False)
     sents, words = [], []
     for s in segs:
