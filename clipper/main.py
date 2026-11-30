@@ -114,12 +114,14 @@ def tdl_exe():
 
 def tdl_auth():
     tok = os.environ.get("TWITCH_OAUTH", "").strip()
+    if tok.lower().startswith("oauth:"):
+        tok = tok[6:]
     return ["--oauth", tok] if tok else []
 
 
 def get_info(vid):
     try:
-        r = run(["yt-dlp", "-J", "--no-warnings", vod_url(vid)], capture_output=True, text=True)
+        r = run(["yt-dlp", "-J", "--no-warnings"] + ytdlp_auth() + [vod_url(vid)], capture_output=True, text=True)
         return json.loads(r.stdout)
     except subprocess.CalledProcessError as e:
         log("yt-dlp couldn't read the VOD info:\n" + (e.stderr or "")[-1500:])
@@ -129,8 +131,7 @@ def get_info(vid):
     if exe:
         try:
             r = run([exe, "info", "--id", vid, "--format", "raw"] + tdl_auth(), capture_output=True, text=True)
-            m = re.search(r"\{.*\}", r.stdout, re.S)
-            d = json.loads(m.group(0)) if m else {}
+            d = json.JSONDecoder().raw_decode(r.stdout[r.stdout.index("{"):])[0]
             v = (d.get("data") or {}).get("video") or d
             return {"title": v.get("title") or f"VOD {vid}", "duration": v.get("lengthSeconds") or 0}
         except Exception as e:
@@ -138,10 +139,22 @@ def get_info(vid):
     return {"title": f"VOD {vid}", "duration": 0}
 
 
+def ytdlp_auth():
+    tok = os.environ.get("TWITCH_OAUTH", "").strip()
+    if tok.lower().startswith("oauth:"):
+        tok = tok[6:]
+    if not tok:
+        return []
+    jar = WORK / "cookies.txt"
+    jar.write_text("# Netscape HTTP Cookie File\n"
+                   f".twitch.tv\tTRUE\t/\tTRUE\t2147483647\tauth-token\t{tok}\n")
+    return ["--cookies", str(jar)]
+
+
 def ytdlp_or_tdl(ytdlp_args, tdl_args, label):
     """Try yt-dlp first; if Twitch blocks it, fall back to TwitchDownloaderCLI."""
     try:
-        run(["yt-dlp", "--no-warnings", "--no-part"] + ytdlp_args, capture_output=True, text=True)
+        run(["yt-dlp", "--no-warnings", "--no-part"] + ytdlp_auth() + ytdlp_args, capture_output=True, text=True)
         return True
     except subprocess.CalledProcessError as e:
         log(f"yt-dlp failed on {label}:\n" + (e.stderr or "")[-1500:])
