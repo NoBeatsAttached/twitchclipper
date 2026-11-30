@@ -25,7 +25,7 @@ Works from the GitHub mobile site too.
 |---|---|
 | **clips** | How many clips to make (default 10) |
 | **length** | Target clip length in seconds. Real length flexes ±40% to land on sentence ends |
-| **layout** | `blur` = whole stream fit to width over a blurred fill (works for anyone). `center` = center crop. Others are face-cam + content stacks from `presets.json` |
+| **layout** | `grex` = the auto-editor: detects which scene is live (Ableton, full cam, framed cam), stacks cam over Ableton, zooms Ableton on whatever's changing, adds a live chat panel when chat pops off, and cuts between shots. `auto` = the same editor for any cam stream. `blur` / `center` = simple single-shot layouts. |
 | **captions** | Burned-in word-by-word captions |
 | **ranges** | Skip the auto-pick and render your own timestamps: `1:02:30-1:03:10, 2:15:00-2:15:45` |
 | **window** | Only search part of the VOD: `0:30:00-3:00:00` |

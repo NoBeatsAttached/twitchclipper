@@ -266,6 +266,7 @@ def chat_series(chat_path, n):
     data = json.loads(Path(chat_path).read_text(encoding="utf-8"))
     seen = {}
     total = 0
+    msgs = []
     for c in data.get("comments", []):
         t = int(c.get("content_offset_seconds", -1))
         if not 0 <= t < n:
@@ -275,13 +276,15 @@ def chat_series(chat_path, n):
         if body.startswith("!"):
             continue  # bot commands
         total += 1
+        msgs.append((float(c.get("content_offset_seconds", 0)), (c.get("commenter") or {}).get("display_name") or who,
+                     (c.get("message") or {}).get("user_color") or "", body))
         rate[t] += 1
         hype[t] += len(HYPE.findall(body)) + (1 if len(body) > 6 and body.isupper() else 0)
         if seen.get(who, -999) < t - 30:
             users[t] += 1
             seen[who] = t
     log(f"chat: {total} messages ({total / max(1, n / 60):.1f}/min)")
-    return {"rate": rate, "hype": hype, "users": users, "total": total}
+    return {"rate": rate, "hype": hype, "users": users, "total": total, "msgs": msgs}
 
 
 def shift_earlier(x, s):
@@ -452,7 +455,7 @@ def ass_time(t):
     return f"{cs // 360000}:{cs // 6000 % 60:02d}:{cs // 100 % 60:02d}.{cs % 100:02d}"
 
 
-def write_ass(words, a, b, path, y, font):
+def write_ass(words, a, b, path, y, font, y_at=None, extra=()):
     chunks, cur = [], []
     for w in words:
         if w[1] <= a or w[0] >= b:
@@ -473,17 +476,19 @@ def write_ass(words, a, b, path, y, font):
         e = min(max(e, s + 0.25), b - a)
         text = " ".join(x[2] for x in c).upper()
         text = re.sub(r"[{}\\]", "", re.sub(r"[.,;:]+(?=\s|$)", "", text))
-        lines.append(f"Dialogue: 0,{ass_time(s)},{ass_time(e)},Cap,,0,0,0,,"
-                     f"{{\\fscx82\\fscy82\\t(0,90,\\fscx100\\fscy100)}}{text}")
+        pos = f"\\an5\\pos(540,{y_at(s)})" if y_at else ""
+        lines.append(f"Dialogue: 2,{ass_time(s)},{ass_time(e)},Cap,,0,0,0,,"
+                     f"{{{pos}\\fscx82\\fscy82\\t(0,90,\\fscx100\\fscy100)}}{text}")
     path.write_text(
         "[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\nWrapStyle: 0\n\n"
         "[V4+ Styles]\n"
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
         "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, "
         "MarginR, MarginV, Encoding\n"
-        f"Style: Cap,{font},96,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,1,0,0,0,100,100,1,0,1,7,2,8,60,60,{y},1\n\n"
+        f"Style: Cap,{font},96,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,1,0,0,0,100,100,1,0,1,7,2,8,60,60,{y},1\n"
+        "Style: Chat,DejaVu Sans,32,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,7,40,40,0,1\n\n"
         "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
-        + "\n".join(lines) + "\n", encoding="utf-8")
+        + "\n".join(list(lines) + list(extra)) + "\n", encoding="utf-8")
     return len(lines)
 
 
@@ -522,6 +527,14 @@ def layout_graph(L, w, h):
             f"[bg][fg]overlay=0:{y},setsar=1[base]"), min(1650, y + fg_h + 60)
 
 
+def finish(silent, src, t_in, dur, ass_path, out):
+    vf = f"ass='{ass_path}':fontsdir='{FONTS}'" if ass_path else "null"
+    run(["ffmpeg", "-v", "error", "-y", "-i", silent, "-ss", f"{max(0, t_in):.3f}", "-t", f"{dur:.3f}", "-i", src,
+         "-map", "0:v", "-map", "1:a", "-vf", vf, "-af", "loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000",
+         "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+         "-c:a", "aac", "-b:a", "160k", "-shortest", "-movflags", "+faststart", out])
+
+
 def render(src, t_in, dur, L, ass_path, out, meta):
     graph, _ = layout_graph(L, meta["w"], meta["h"])
     if ass_path:
@@ -558,11 +571,11 @@ def write_reports(clips, info, vid):
     if summ:
         lines = [f"## 🎬 {len(clips)} clips — {title}", "",
                  "Download them from **Artifacts** at the bottom of this page.", "",
-                 "| # | VOD time | Length | Score | Why | What's said |", "|---|---|---|---|---|---|"]
+                 "| # | VOD time | Length | Score | Why | Shots | What's said |", "|---|---|---|---|---|---|---|"]
         for c in clips:
             t = f"[{hms(c['start'])}]({vod_url(vid)}?t={twitch_t(c['start'])})" if vid else hms(c["start"])
             said = c["transcript"][:90].replace("|", "/") or "—"
-            lines.append(f"| {c['n']} | {t} | {c['length']:.0f}s | {c['score']:.1f} | {c['why']} | {said} |")
+            lines.append(f"| {c['n']} | {t} | {c['length']:.0f}s | {c['score']:.1f} | {c['why']} | {c.get('cuts') or '—'} | {said} |")
         lines += ["", "Want a different cut? Re-run with **my own timestamps** filled in, e.g. "
                   f"`{hms(clips[0]['start']) if clips else '1:02:30'}-{hms(clips[0]['end']) if clips else '1:03:10'}`"]
         with open(summ, "a", encoding="utf-8") as f:
@@ -576,6 +589,9 @@ def load_layout(name):
     name = (name or "blur").strip()
     if name in presets:
         return presets[name]
+    if name == "auto":
+        return {"type": "director", "scenes": {"framed": presets["grex"]["scenes"]["framed"],
+                                               "fullcam": presets["grex"]["scenes"]["fullcam"]}}
     if name in ("blur", "center"):
         return {"type": name}
     log(f"Unknown layout '{name}', using blur. Options: blur, center, {', '.join(presets)}")
@@ -624,11 +640,12 @@ def main():
 
     manual = parse_ranges(args.ranges)
     picks = []
+    chat = chat_series(chat_path, n) if chat_path else None
+    msgs = chat["msgs"] if chat else []
     if manual:
         for a, b in manual:
             picks.append(dict(a=a, b=b, peak=a, score=0.0, why="your timestamps"))
     else:
-        chat = chat_series(chat_path, n) if chat_path else None
         if args.window:
             lo, hi = parse_ranges(args.window)[0]
         else:
@@ -660,17 +677,37 @@ def main():
             t0 = align(src, audio, sec_a, dur + 12)
         meta = probe(src)
         name = f"{i:02d}_{twitch_t(a)}.mp4"
-        ass = None
-        if captions and words:
+        cuts = ""
+        if L.get("type") == "director":
+            import director
+            words_rel = [(w0 - a, w1 - a, t) for w0, w1, t in words if w1 > a and w0 < b]
+            msgs_rel = [(t - a, nm, col, tx) for t, nm, col, tx in msgs if a - 25 <= t <= b]
+            shots, _ = director.plan(src, a - t0, dur, L, words_rel, [m[0] for m in msgs_rel if m[0] >= 0])
+            cuts = " · ".join(f"{s['a']:.0f}-{s['b']:.0f}s {s['label']}" for s in shots)
+            log("  shots:", cuts)
+            silent = director.render_shots(src, a - t0, shots, WORK, i, run)
+            def y_at(t, shots=shots):
+                for s in shots:
+                    if s["a"] <= t < s["b"]:
+                        return s["cap_y"]
+                return shots[-1]["cap_y"] if shots else 1250
             ass = WORK / f"c{i:02d}.ass"
-            _, cap_y = layout_graph(L, meta["w"], meta["h"])
-            write_ass(words, a, b, ass, cap_y, font)
-        render(src, a - t0, dur, L, ass, OUT / name, meta)
+            write_ass(words if captions else [], a, b, ass, 0, font, y_at=y_at,
+                      extra=director.chat_events(shots, msgs_rel))
+            finish(silent, src, a - t0, dur, ass, OUT / name)
+            silent.unlink(missing_ok=True)
+        else:
+            ass = None
+            if captions and words:
+                ass = WORK / f"c{i:02d}.ass"
+                _, cap_y = layout_graph(L, meta["w"], meta["h"])
+                write_ass(words, a, b, ass, cap_y, font)
+            render(src, a - t0, dur, L, ass, OUT / name, meta)
         if not args.source:
             src.unlink(missing_ok=True)
         said = " ".join(s[2] for s in sents if s[1] > a and s[0] < b)
         clips.append(dict(n=i, file=name, start=round(a, 2), end=round(b, 2), length=round(dur, 1),
-                          score=round(pk["score"], 2), why=pk["why"], transcript=said))
+                          score=round(pk["score"], 2), why=pk["why"], transcript=said, cuts=cuts))
         log(f"  -> {name} ({dur:.1f}s)")
 
     write_reports(clips, info, vid)

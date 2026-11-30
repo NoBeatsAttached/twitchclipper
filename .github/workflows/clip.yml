@@ -13,10 +13,10 @@ on:
         description: "Target clip length in seconds"
         default: "35"
       layout:
-        description: "Vertical layout (blur = whole stream over blurred fill)"
+        description: "Layout. grex = auto-editor for G-REX's scenes. auto = auto-editor for any cam stream. blur/center = simple."
         type: choice
-        default: blur
-        options: [blur, center, grex-queue, facecam-bottom-left, facecam-top-right]
+        default: grex
+        options: [grex, auto, blur, center, grex-queue, facecam-bottom-left, facecam-top-right]
       captions:
         description: "Burn in captions"
         type: boolean

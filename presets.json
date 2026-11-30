@@ -1,21 +1,90 @@
 {
   "_help": "Boxes are [x, y, width, height] as fractions of the stream frame (0-1). Measure them off a screenshot: x = left edge px / frame width, etc.",
+  "grex": {
+    "type": "director",
+    "scenes": {
+      "ableton": {
+        "cam": [
+          0.004,
+          0.663,
+          0.334,
+          0.332
+        ],
+        "daw": [
+          0.342,
+          0.07,
+          0.656,
+          0.925
+        ],
+        "subject_x": 0.56,
+        "subject_y": 0.5
+      },
+      "framed": {
+        "cam": [
+          0.0612,
+          0.067,
+          0.8799,
+          0.8763
+        ],
+        "subject_x": 0.5
+      },
+      "fullcam": {
+        "cam": [
+          0.0,
+          0.045,
+          1.0,
+          0.955
+        ],
+        "subject_x": 0.6
+      }
+    }
+  },
   "grex-queue": {
     "type": "split",
-    "facecam": [0.03125, 0.73148, 0.29167, 0.26852],
-    "content": [0.34375, 0.05093, 0.65625, 0.43519],
+    "facecam": [
+      0.03125,
+      0.73148,
+      0.29167,
+      0.26852
+    ],
+    "content": [
+      0.34375,
+      0.05093,
+      0.65625,
+      0.43519
+    ],
     "facecam_on_top": true
   },
   "facecam-bottom-left": {
     "type": "split",
-    "facecam": [0.0, 0.70, 0.30, 0.30],
-    "content": [0.15, 0.0, 0.70, 0.70],
+    "facecam": [
+      0.0,
+      0.7,
+      0.3,
+      0.3
+    ],
+    "content": [
+      0.15,
+      0.0,
+      0.7,
+      0.7
+    ],
     "facecam_on_top": true
   },
   "facecam-top-right": {
     "type": "split",
-    "facecam": [0.72, 0.0, 0.28, 0.28],
-    "content": [0.10, 0.10, 0.80, 0.80],
+    "facecam": [
+      0.72,
+      0.0,
+      0.28,
+      0.28
+    ],
+    "content": [
+      0.1,
+      0.1,
+      0.8,
+      0.8
+    ],
     "facecam_on_top": true
   }
 }
