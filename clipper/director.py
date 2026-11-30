@@ -335,23 +335,25 @@ def plan(src, t_in, dur, prof, words_rel, chat_rel):
                 label += " +CHAT"
             cap_y = cam_h + chat_h if chat else cam_h
         else:
-            two = [g for g in groups[:2] if g[3] >= 2]
-            if scene == "fullcam" and len(two) == 2 and abs(two[0][0] - two[1][0]) > 0.3:
-                # two people far apart: stack them
-                top, bot = sorted(two, key=lambda g: g[0])
-                for k, g in enumerate((top, bot)):
-                    z = 1.0 / max(0.3, min(1.0, g[2] * 4))   # face ~1/4 of the panel width
-                    c = crop_for(cam_box, OW / 960, g[0], min(0.9, g[1] + 0.12), max(1.0, z))
-                    panels.append(dict(crop=c, y=k * 960, h=960))
-                cap_y = 960
-                label = "TWO-SHOT"
+            people = [g for g in groups if g[3] >= 2] if scene == "fullcam" else []
+            if len(people) >= 2:
+                # more than one person: never zoom on one of them - frame everybody
+                xs = [g[0] for g in people]
+                span = (max(xs) - min(xs)) + 0.3            # faces + room for shoulders
+                bw_, bh_ = cam_box[2], cam_box[3]
+                aspect = min(bw_ / bh_, max(9 / 16, span * bw_ / bh_))
+                c = crop_for(cam_box, aspect, (max(xs) + min(xs)) / 2, 0.5)
+                ph = min(OH, even(OW / aspect))
+                panels.append(dict(crop=c, y=(OH - ph) // 2, h=ph))
+                cap_y = min(OH - 220, (OH + ph) // 2 + 90) if ph < OH else 1480
+                label = "GROUP" if ph < OH else "CAM (both in frame)"
             else:
                 panels.append(dict(crop=crop_for(cam_box, OW / OH, sx, 0.5), y=0, h=OH))
                 cap_y = 1480
                 label = "CAM" if scene == "fullcam" else "ROOM/GUEST CAM"
             if chat:
-                chat_rect = (1380 if label != "TWO-SHOT" else 1560, 300)
-                cap_y = 1300 if label != "TWO-SHOT" else 960
+                chat_rect = (1380 if label != "GROUP" else 1560, 300)
+                cap_y = 1300 if label != "GROUP" else cap_y
                 label += " +CHAT"
         out.append(dict(a=s["a"], b=s["b"], panels=panels, chat_rect=chat_rect, cap_y=cap_y,
                         label=label, overlay=scene != "ableton"))
