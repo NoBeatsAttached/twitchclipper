@@ -81,7 +81,14 @@ def classify(fr, prof):
         x, y, bw, bh = px(sc["daw"], w, h)
         reg = hsv[y:y + bh, x:x + bw]
         gray = ((reg[..., 1] < 40) & (reg[..., 2] > 30) & (reg[..., 2] < 210)).mean()
-        if gray > 0.6:
+        # hard edge where the left column meets Ableton (holds even when the arrangement is full of coloured clips)
+        g = cv2.cvtColor(fr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        rows = slice(int(.1 * h), int(.95 * h))
+        sx = sc["daw"][0]
+        left = g[rows, int((sx - .016) * w):int((sx - .008) * w)].mean(1)
+        right = g[rows, int((sx + .004) * w):int((sx + .012) * w)].mean(1)
+        seam = float((np.abs(left - right) > 20).mean())
+        if gray > 0.6 or (seam > 0.45 and gray > 0.2):
             return "ableton"
     return "fullcam"
 
@@ -136,6 +143,53 @@ def heat_stats(maps, a, b):
 def subject_x(maps, a, b, default):
     st = heat_stats(maps, a, b)
     return st["cx"] if st and st["mass"] > 200 else default
+
+
+# ------------------------------------------------------------------ faces
+
+_hog = None
+
+
+def faces_in(frames, box, a, b, n=6):
+    """Face centres (cx, cy, size) in box units, from up to n frames between a and b. Empty if dlib missing."""
+    global _hog
+    try:
+        import dlib
+        if _hog is None:
+            _hog = dlib.get_frontal_face_detector()
+    except Exception:
+        return []
+    sel = [f for t, f in frames if a <= t < b]
+    if not sel:
+        return []
+    sel = sel[:: max(1, len(sel) // n)][:n]
+    out = []
+    for fr in sel:
+        h, w = fr.shape[:2]
+        x, y, bw, bh = px(box, w, h)
+        crop = fr[y:y + bh, x:x + bw]
+        up = 2 if bw < 500 else 1
+        if up > 1:
+            crop = cv2.resize(crop, None, fx=up, fy=up)
+        rgb = cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)
+        for d in _hog(rgb, 1):
+            cx = (d.left() + d.width() / 2) / up / bw
+            cy = (d.top() + d.height() / 2) / up / bh
+            out.append((cx, cy, d.width() / up / bw))
+    return out
+
+
+def face_groups(faces):
+    """Cluster face hits by x. Returns [(cx, cy, size, hits)] biggest first."""
+    groups = []
+    for f in sorted(faces):
+        if groups and abs(f[0] - groups[-1][-1][0]) < 0.12:
+            groups[-1].append(f)
+        else:
+            groups.append([f])
+    res = [(float(np.median([f[0] for f in g])), float(np.median([f[1] for f in g])),
+            float(np.median([f[2] for f in g])), len(g)) for g in groups]
+    return sorted(res, key=lambda r: -r[3])
 
 
 # ------------------------------------------------------------------ crop maths (source pixels)
@@ -232,33 +286,73 @@ def plan(src, t_in, dur, prof, words_rel, chat_rel):
         cam_box = px(sc["cam"], sw, sh)
         sx = subject_x(cam_maps[scene], s["a"], s["b"], sc.get("subject_x", 0.5))
         panels, chat_rect, cap_y, label = [], None, 1250, scene
+        groups = face_groups(faces_in(frames, sc["cam"], s["a"], s["b"]))
+        if scene == "framed":
+            groups = [g for g in groups if g[2] > 0.08]   # room cam: faces too small to trust, motion works better
+        if groups:
+            sx, sy = groups[0][0], groups[0][1]
+        else:
+            sy = sc.get("subject_y", 0.5)
         if scene == "ableton":
-            cam_h = (640 if chat else 720) if talk else (420 if chat else 470)
             chat_h = 300 if chat else 0
-            daw_h = OH - cam_h - chat_h
-            panels.append(dict(crop=crop_for(cam_box, OW / cam_h, sx, sc.get("subject_y", 0.5)), y=0, h=cam_h))
+            daw_box = px(sc["daw"], sw, sh)
+            full_h = even(OW * daw_box[3] / daw_box[2])        # whole Ableton, full width
             st = heat_stats(daw_maps, s["a"], s["b"])
-            zoom, cx, cy = 1.0, 0.5, 0.45
-            if st:
-                cx, cy = st["cx"], st["cy"]
+            zoom_ok = False
+            if st and not talk and st["mass"] > 400:
                 spread_w, spread_h = st["x1"] - st["x0"], st["y1"] - st["y0"]
-                daw_box = px(sc["daw"], sw, sh)
-                full = crop_for(daw_box, OW / daw_h)
-                fw, fh = full[0] / daw_box[2], full[1] / daw_box[3]
-                if spread_w * 1.4 < fw / 1.6 and spread_h * 1.4 < fh / 1.6:
-                    zoom = 1.6
-            panels.append(dict(crop=crop_for(px(sc["daw"], sw, sh), OW / daw_h, cx, cy, zoom),
-                               y=cam_h + chat_h, h=daw_h))
+                zoom_ok = spread_w < 0.32 and spread_h < 0.45   # action is in one spot -> worth zooming
+            idle = (st is None or st["mass"] < 300) and "column" in sc
+            if idle:
+                # Ableton isn't doing anything: show the stream's left column (chat, word game, cam) instead
+                col = px(sc["column"], sw, sh)
+                col_h = min(OH, even(OW * col[3] / col[2]))
+                top = (OH - col_h) // 2
+                panels.append(dict(crop=crop_for(col, OW / col_h, 0.5, 0.5), y=top, h=col_h))
+                out.append(dict(a=s["a"], b=s["b"], panels=panels, chat_rect=None, cap_y=int(OH * 0.52),
+                                label="COLUMN (chat+game+cam)", overlay=False))
+                continue
+            if zoom_ok:
+                cam_h = 420 if chat else 470
+                daw_h = OH - cam_h - chat_h
+                daw_crop = crop_for(daw_box, OW / daw_h, st["cx"], st["cy"], 1.0)
+                # tighten until the window is ~2x the action area, never past 1.8x
+                for z in (1.8, 1.5, 1.25):
+                    c = crop_for(daw_box, OW / daw_h, st["cx"], st["cy"], z)
+                    if c[0] / daw_box[2] >= (st["x1"] - st["x0"]) * 2 and c[1] / daw_box[3] >= (st["y1"] - st["y0"]) * 2:
+                        daw_crop = c
+                        break
+                label = "DAW zoom"
+            else:
+                daw_h = full_h
+                cam_h = OH - daw_h - chat_h
+                daw_crop = crop_for(daw_box, OW / daw_h)
+                label = "CAM+DAW"
+            panels.append(dict(crop=crop_for(cam_box, OW / cam_h, sx, sy), y=0, h=cam_h))
+            panels.append(dict(crop=daw_crop, y=cam_h + chat_h, h=daw_h))
             if chat:
                 chat_rect = (cam_h, chat_h)
+                label += " +CHAT"
             cap_y = cam_h + chat_h if chat else cam_h
-            label = ("CAM+DAW" if talk else "DAW") + (" zoom" if zoom > 1 else "") + (" +CHAT" if chat else "")
         else:
-            panels.append(dict(crop=crop_for(cam_box, OW / OH, sx, 0.5), y=0, h=OH))
+            two = [g for g in groups[:2] if g[3] >= 2]
+            if scene == "fullcam" and len(two) == 2 and abs(two[0][0] - two[1][0]) > 0.3:
+                # two people far apart: stack them
+                top, bot = sorted(two, key=lambda g: g[0])
+                for k, g in enumerate((top, bot)):
+                    z = 1.0 / max(0.3, min(1.0, g[2] * 4))   # face ~1/4 of the panel width
+                    c = crop_for(cam_box, OW / 960, g[0], min(0.9, g[1] + 0.12), max(1.0, z))
+                    panels.append(dict(crop=c, y=k * 960, h=960))
+                cap_y = 960
+                label = "TWO-SHOT"
+            else:
+                panels.append(dict(crop=crop_for(cam_box, OW / OH, sx, 0.5), y=0, h=OH))
+                cap_y = 1480
+                label = "CAM" if scene == "fullcam" else "ROOM/GUEST CAM"
             if chat:
-                chat_rect = (1380, 300)
-            cap_y = 1480 if not chat else 1300
-            label = ("CAM" if scene == "fullcam" else "ROOM/GUEST CAM") + (" +CHAT" if chat else "")
+                chat_rect = (1380 if label != "TWO-SHOT" else 1560, 300)
+                cap_y = 1300 if label != "TWO-SHOT" else 960
+                label += " +CHAT"
         out.append(dict(a=s["a"], b=s["b"], panels=panels, chat_rect=chat_rect, cap_y=cap_y,
                         label=label, overlay=scene != "ableton"))
     return out, (sw, sh)

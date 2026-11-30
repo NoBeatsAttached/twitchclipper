@@ -17,7 +17,13 @@
           0.925
         ],
         "subject_x": 0.56,
-        "subject_y": 0.5
+        "subject_y": 0.5,
+        "column": [
+          0.0,
+          0.0,
+          0.341,
+          1.0
+        ]
       },
       "framed": {
         "cam": [

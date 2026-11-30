@@ -2,3 +2,4 @@ yt-dlp>=2025.1.1
 faster-whisper>=1.0.3
 numpy
 opencv-python-headless<5
+dlib-bin
