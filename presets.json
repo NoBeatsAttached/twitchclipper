@@ -1,0 +1,21 @@
+{
+  "_help": "Boxes are [x, y, width, height] as fractions of the stream frame (0-1). Measure them off a screenshot: x = left edge px / frame width, etc.",
+  "grex-queue": {
+    "type": "split",
+    "facecam": [0.03125, 0.73148, 0.29167, 0.26852],
+    "content": [0.34375, 0.05093, 0.65625, 0.43519],
+    "facecam_on_top": true
+  },
+  "facecam-bottom-left": {
+    "type": "split",
+    "facecam": [0.0, 0.70, 0.30, 0.30],
+    "content": [0.15, 0.0, 0.70, 0.70],
+    "facecam_on_top": true
+  },
+  "facecam-top-right": {
+    "type": "split",
+    "facecam": [0.72, 0.0, 0.28, 0.28],
+    "content": [0.10, 0.10, 0.80, 0.80],
+    "facecam_on_top": true
+  }
+}

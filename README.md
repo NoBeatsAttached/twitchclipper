@@ -1,0 +1,41 @@
+# twitchclipper
+
+Give it a Twitch VOD link. Get vertical clips back. Runs free on GitHub Actions, so you don't need to install anything.
+
+## What it does
+
+1. Downloads the VOD's **audio** and **chat log**. It skips the full video, which makes this step fast even on a 10-hour stream.
+2. Scores every second of the stream on chat speed, unique chatters, hype words (LUL, W, 🔥, "clip it"…), loudness, and bass drops.
+3. Picks the best moments, spaced at least 75 seconds apart.
+4. Transcribes around each moment with Whisper and moves the cut points so clips don't start or end mid-sentence.
+5. Downloads **only those sections** in 1080p and renders 1080×1920 vertical clips with burned-in captions.
+
+## Use it
+
+1. Fork this repo, or click **Use this template**. Keep it **public**, because Actions minutes are free on public repos.
+2. Go to the **Actions** tab → **Clip a VOD** → **Run workflow**.
+3. Paste the VOD link, pick a layout, and hit **Run**.
+4. Come back when it finishes (roughly 20–60 min for a 3-hour VOD). The run page shows a table of every clip with timestamps and the reason it was picked. The clips are under **Artifacts** at the bottom; tap to download the zip.
+
+Works from the GitHub mobile site too.
+
+### Options
+
+| Field | What it does |
+|---|---|
+| **clips** | How many clips to make (default 10) |
+| **length** | Target clip length in seconds. Real length flexes ±40% to land on sentence ends |
+| **layout** | `blur` = whole stream fit to width over a blurred fill (works for anyone). `center` = center crop. Others are face-cam + content stacks from `presets.json` |
+| **captions** | Burned-in word-by-word captions |
+| **ranges** | Skip the auto-pick and render your own timestamps: `1:02:30-1:03:10, 2:15:00-2:15:45` |
+| **window** | Only search part of the VOD: `0:30:00-3:00:00` |
+
+### Your own layout
+
+Take a screenshot of your stream. Measure your face cam and your main content as `[x, y, width, height]` in fractions of the frame (box left edge ÷ screenshot width, and so on). Add them to `presets.json`, then add the name to the `layout` options in `.github/workflows/clip.yml`.
+
+## Limits
+
+- A single run can last up to 6 hours, which covers VODs up to about 12 hours. For longer streams, run it twice with different **window** values.
+- The VOD has to still be up on Twitch. Subscriber-only VODs won't download.
+- If the chat download fails, it scores on audio alone.
