@@ -552,11 +552,19 @@ def render(src, t_in, dur, L, ass_path, out, meta):
 
 def write_reports(clips, info, vid):
     title = info.get("title", "VOD")
+    tl = [f"{title}", ""]
+    for c in clips:
+        link = f"  {vod_url(vid)}?t={twitch_t(c['start'])}" if vid else ""
+        tl.append(f"#{c['n']:02d}  {hms(c['start'])} -> {hms(c['end'])}  ({c['length']:.0f}s)  {c['why']}{link}")
+        if c["transcript"]:
+            tl.append(f"      \"{c['transcript'][:140]}\"")
+    (OUT / "timestamps.txt").write_text("\n".join(tl) + "\n", encoding="utf-8")
     (OUT / "clips.json").write_text(json.dumps({"vod": vid, "title": title, "clips": clips}, indent=2))
     rows = []
     for c in clips:
         link = f"{vod_url(vid)}?t={twitch_t(c['start'])}" if vid else ""
-        rows.append(f"<div class=c><video src='{html.escape(c['file'])}' controls preload=metadata></video>"
+        vsrc = c["file"] if (OUT / c["file"]).exists() else f"raw/{c['file']}"
+        rows.append(f"<div class=c><video src='{html.escape(vsrc)}' controls preload=metadata></video>"
                     f"<div><b>#{c['n']}</b> · {hms(c['start'])} · {c['length']:.0f}s · score {c['score']:.1f}"
                     f"<br><i>{html.escape(c['why'])}</i>"
                     + (f"<br><a href='{link}'>open on Twitch</a>" if link else "")
@@ -606,6 +614,7 @@ def main():
     ap.add_argument("--clips", type=int, default=10)
     ap.add_argument("--length", type=float, default=35)
     ap.add_argument("--layout", default="blur")
+    ap.add_argument("--output", default="vertical", help="vertical, raw (original 16:9 cut, no edit), or both")
     ap.add_argument("--captions", default="true")
     ap.add_argument("--ranges", default="", help="your own timestamps: 1:02:30-1:03:10, 2:00:00-2:00:40")
     ap.add_argument("--window", default="", help="only search part of the VOD: 0:30:00-3:00:00")
@@ -678,7 +687,15 @@ def main():
         meta = probe(src)
         name = f"{i:02d}_{twitch_t(a)}.mp4"
         cuts = ""
-        if L.get("type") == "director":
+        want = (args.output or "vertical").lower()
+        if want in ("raw", "both"):
+            (OUT / "raw").mkdir(exist_ok=True)
+            run(["ffmpeg", "-v", "error", "-y", "-ss", f"{max(0, a - t0):.3f}", "-i", src, "-t", f"{dur:.3f}",
+                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-c:a", "aac", "-b:a", "192k",
+                 "-movflags", "+faststart", OUT / "raw" / name])
+        if want == "raw":
+            pass
+        elif L.get("type") == "director":
             import director
             words_rel = [(w0 - a, w1 - a, t) for w0, w1, t in words if w1 > a and w0 < b]
             msgs_rel = [(t - a, nm, col, tx) for t, nm, col, tx in msgs if a - 25 <= t <= b]

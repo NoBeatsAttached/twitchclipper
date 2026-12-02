@@ -17,6 +17,11 @@ on:
         type: choice
         default: grex
         options: [grex, auto, blur, center, grex-queue, facecam-bottom-left, facecam-top-right]
+      output:
+        description: "vertical = edited 9:16 clips. raw = untouched 16:9 cuts for a human editor. both = both."
+        type: choice
+        default: both
+        options: [both, vertical, raw]
       captions:
         description: "Burn in captions"
         type: boolean
@@ -45,6 +50,7 @@ jobs:
       CLIPS: ${{ inputs.clips }}
       LENGTH: ${{ inputs.length }}
       LAYOUT: ${{ inputs.layout }}
+      OUTPUT: ${{ inputs.output }}
       CAPTIONS: ${{ inputs.captions }}
       RANGES: ${{ inputs.ranges }}
       WINDOW: ${{ inputs.window }}
@@ -84,7 +90,7 @@ jobs:
       - name: Make clips
         run: |
           python clipper/main.py \
-            --vod "$VOD" --clips "$CLIPS" --length "$LENGTH" --layout "$LAYOUT" \
+            --vod "$VOD" --clips "$CLIPS" --length "$LENGTH" --layout "$LAYOUT" --output "$OUTPUT" \
             --captions "$CAPTIONS" --ranges "$RANGES" --window "$WINDOW"
 
       - name: Upload clips
