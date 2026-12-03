@@ -230,6 +230,30 @@ def plan(src, t_in, dur, prof, words_rel, chat_rel):
         wins.append(dict(a=a, b=b, scene=scene, talk=spoken / max(.1, b - a) > 0.3,
                          chat=chat_n[i] >= max(4, 2.2 * base)))
 
+    # scene must hold 6s+ to count (stops Ableton/cam flicker from popups, plugin windows, view changes)
+    def runs():
+        out, start = [], 0
+        for i in range(1, len(wins) + 1):
+            if i == len(wins) or wins[i]["scene"] != wins[start]["scene"]:
+                out.append((start, i))
+                start = i
+        return out
+    changed = True
+    while changed and len(runs()) > 1:
+        changed = False
+        rs = runs()
+        shortest = min(rs, key=lambda r: r[1] - r[0])
+        if shortest[1] - shortest[0] < 3:
+            i0, i1 = shortest
+            k = rs.index(shortest)
+            if k > 0 and (k == len(rs) - 1 or rs[k - 1][1] - rs[k - 1][0] >= rs[k + 1][1] - rs[k + 1][0]):
+                fill = wins[i0 - 1]["scene"]
+            else:
+                fill = wins[i1]["scene"]
+            for w in wins[i0:i1]:
+                w["scene"] = fill
+            changed = True
+
     # hysteresis: talk/chat must hold 2 windows to flip (stops flicker)
     for key in ("talk", "chat"):
         state = wins[0][key]
@@ -255,28 +279,7 @@ def plan(src, t_in, dur, prof, words_rel, chat_rel):
             merged.append(s)
     shots = merged
 
-    # split long ableton shots when the action moves somewhere else in the DAW
-    final = []
-    for s in shots:
-        if s["key"][0] != "ableton":
-            final.append(s)
-            continue
-        cur = dict(s, b=s["a"])
-        last_c = None
-        t = s["a"]
-        while t < s["b"] - 1e-6:
-            e = min(s["b"], t + WIN)
-            st = heat_stats(daw_maps, t, e)
-            moved = (st and last_c is not None and abs(st["cx"] - last_c) > 0.28
-                     and cur["b"] - cur["a"] >= MIN_SHOT and s["b"] - t >= MIN_SHOT)
-            if moved:
-                final.append(cur)
-                cur = dict(s, a=t, b=t)
-            if st:
-                last_c = st["cx"] if last_c is None or moved else 0.7 * last_c + 0.3 * st["cx"]
-            cur["b"] = e
-            t = e
-        final.append(cur)
+    final = shots
 
     # turn each shot into concrete crops
     out = []
@@ -302,7 +305,9 @@ def plan(src, t_in, dur, prof, words_rel, chat_rel):
             if st and not talk and st["mass"] > 400:
                 spread_w, spread_h = st["x1"] - st["x0"], st["y1"] - st["y0"]
                 zoom_ok = spread_w < 0.32 and spread_h < 0.45   # action is in one spot -> worth zooming
-            idle = (st is None or st["mass"] < 300) and "column" in sc
+            shot_len = s["b"] - s["a"]
+            idle = ("column" in sc and shot_len >= 6
+                    and (st is None or st["mass"] / shot_len < 40))
             if idle:
                 # Ableton isn't doing anything: show the stream's left column (chat, word game, cam) instead
                 col = px(sc["column"], sw, sh)
@@ -357,7 +362,13 @@ def plan(src, t_in, dur, prof, words_rel, chat_rel):
                 label += " +CHAT"
         out.append(dict(a=s["a"], b=s["b"], panels=panels, chat_rect=chat_rect, cap_y=cap_y,
                         label=label, overlay=scene != "ableton"))
-    return out, (sw, sh)
+    merged_out = []
+    for o in out:
+        if merged_out and merged_out[-1]["label"] == o["label"] and merged_out[-1]["panels"] == o["panels"]:
+            merged_out[-1]["b"] = o["b"]
+        else:
+            merged_out.append(o)
+    return merged_out, (sw, sh)
 
 
 # ------------------------------------------------------------------ rendering
