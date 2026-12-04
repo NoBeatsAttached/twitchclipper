@@ -60,6 +60,35 @@ def read_frames(path, t_in, dur, fps=4.0):
     return frames, src_w, src_h
 
 
+def trim_black(frames, box):
+    """Shrink a box (fractions) past any dark border strips at its edges, judged on a few frames."""
+    if not frames:
+        return box
+    sel = [f for _, f in frames[:: max(1, len(frames) // 5)]][:5]
+    h, w = sel[0].shape[:2]
+    x, y, bw, bh = px(box, w, h)
+    g = np.median(np.stack([cv2.cvtColor(f[y:y + bh, x:x + bw], cv2.COLOR_BGR2GRAY) for f in sel]), 0)
+    cols, rows = g.mean(0), g.mean(1)
+    dark = 22
+    l, r, t, b = 0, bw, 0, bh
+    while l < bw * 0.15 and cols[l] < dark:
+        l += 1
+    while r > bw * 0.85 and cols[r - 1] < dark:
+        r -= 1
+    while t < bh * 0.15 and rows[t] < dark:
+        t += 1
+    while b > bh * 0.85 and rows[b - 1] < dark:
+        b -= 1
+    if (l, r, t, b) == (0, bw, 0, bh):
+        return box
+    pad = 2  # step a couple px inside the edge so no dark line survives scaling
+    l = min(l + pad, bw - 2) if l else 0
+    r = max(r - pad, l + 2) if r < bw else bw
+    t = min(t + pad, bh - 2) if t else 0
+    b = max(b - pad, t + 2) if b < bh else bh
+    return [(x + l) / w, (y + t) / h, (r - l) / w, (b - t) / h]
+
+
 def px(box, w, h):
     x, y, bw, bh = box
     return [int(x * w), int(y * h), max(2, int(bw * w)), max(2, int(bh * h))]
@@ -362,7 +391,11 @@ def plan(src, t_in, dur, prof, words_rel, chat_rel):
     out = []
     for s in merged:
         scene, mode = s["key"]
-        sc = prof["scenes"][scene]
+        sc = dict(prof["scenes"][scene])
+        shot_frames = [(t, f) for t, f in frames if s["a"] <= t < s["b"]] or frames
+        sc["cam"] = trim_black(shot_frames, sc["cam"])
+        if "daw" in sc:
+            sc["daw"] = trim_black(shot_frames, sc["daw"])
         cam_box = px(sc["cam"], sw, sh)
         panels, cap_y = [], 1250
         groups = face_groups(faces_in(frames, sc["cam"], s["a"], s["b"]))
