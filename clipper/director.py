@@ -81,14 +81,15 @@ def classify(fr, prof):
         x, y, bw, bh = px(sc["daw"], w, h)
         reg = hsv[y:y + bh, x:x + bw]
         gray = ((reg[..., 1] < 40) & (reg[..., 2] > 30) & (reg[..., 2] < 210)).mean()
-        # hard edge where the left column meets Ableton (holds even when the arrangement is full of coloured clips)
-        g = cv2.cvtColor(fr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        # hard colour edge where the stream's left column meets the content area
+        # (holds whatever is on screen: Ableton, coloured clips, a browser, a movie)
+        f = fr.astype(np.float32)
         rows = slice(int(.1 * h), int(.95 * h))
         sx = sc["daw"][0]
-        left = g[rows, int((sx - .016) * w):int((sx - .008) * w)].mean(1)
-        right = g[rows, int((sx + .004) * w):int((sx + .012) * w)].mean(1)
-        seam = float((np.abs(left - right) > 20).mean())
-        if gray > 0.6 or (seam > 0.45 and gray > 0.2):
+        left = f[rows, int((sx - .016) * w):int((sx - .008) * w)].mean(1)
+        right = f[rows, int((sx + .004) * w):int((sx + .012) * w)].mean(1)
+        seam = float((np.linalg.norm(left - right, axis=1) > 30).mean())
+        if gray > 0.6 or seam > 0.7:
             return "ableton"
     return "fullcam"
 
@@ -120,6 +121,72 @@ def motion_masks(frames, box):
         prev = g
         out.append((t, m))
     return out
+
+
+def ui_score(fr, box):
+    """How 'app-like' a region is: share of rows/columns that are long straight edges."""
+    h, w = fr.shape[:2]
+    x, y, bw, bh = px(box, w, h)
+    g = cv2.cvtColor(fr[y:y + bh, x:x + bw], cv2.COLOR_BGR2GRAY).astype(np.float32)
+    gy = np.abs(np.diff(g, axis=0)) > 12
+    gx = np.abs(np.diff(g, axis=1)) > 12
+    return float((gy.mean(1) > 0.45).mean() + (gx.mean(0) > 0.45).mean())
+
+
+def raw_motion(frames, box, thr=18):
+    """Plain changed-pixel masks (no filtering) - used to spot a movie playing."""
+    h, w = frames[0][1].shape[:2]
+    x, y, bw, bh = px(box, w, h)
+    out, prev = [], None
+    for t, fr in frames:
+        g = cv2.cvtColor(fr[y:y + bh, x:x + bw], cv2.COLOR_BGR2GRAY)
+        m = np.zeros(g.shape, np.float32) if prev is None else (cv2.absdiff(g, prev) > thr).astype(np.float32)
+        if m.mean() > 0.85:     # hard cut / scene switch
+            m[:] = 0
+        prev = g
+        out.append((t, m))
+    return out
+
+
+def interest_window(frames, motion, box, a, b, aspect):
+    """Where the good stuff is on screen: coloured clips, waveforms, text, and anything moving.
+    Returns (cx, cy, zoom) for crop_for(). Zooms only if the interesting part is clearly in one area."""
+    sel = [(t, f) for t, f in frames if a <= t < b] or frames[:1]
+    h, w = sel[0][1].shape[:2]
+    x, y, bw, bh = px(box, w, h)
+    acc = np.zeros((bh, bw), np.float32)
+    for _, fr in sel[:: max(1, len(sel) // 6)]:
+        hsv = cv2.cvtColor(fr[y:y + bh, x:x + bw], cv2.COLOR_BGR2HSV)
+        sat = ((hsv[..., 1] > 90) & (hsv[..., 2] > 70)).astype(np.float32)      # coloured clips / notes
+        bright = (hsv[..., 2] > 175).astype(np.float32) * 0.5                    # text, waveforms
+        acc += sat + bright
+    for t, m in motion:
+        if a <= t < b and m.shape == acc.shape:
+            acc += m * 3
+    acc = cv2.GaussianBlur(acc, (0, 0), 6)
+    total = float(acc.sum())
+    if total < 1:
+        return 0.5, 0.5, 1.0
+    ii = cv2.integral(acc)
+    best = (0.5, 0.5, 1.0)
+    for z in (1.0, 1.35, 1.7):
+        if bw / bh > aspect:
+            wh, ww = bh / z, bh * aspect / z
+        else:
+            ww, wh = bw / z, bw / aspect / z
+        ww, wh = int(ww), int(wh)
+        stepx, stepy = max(1, (bw - ww) // 24), max(1, (bh - wh) // 24)
+        top_score, pos = -1, (0, 0)
+        for yy in range(0, bh - wh + 1, stepy):
+            for xx in range(0, bw - ww + 1, stepx):
+                sc_ = ii[yy + wh, xx + ww] - ii[yy, xx + ww] - ii[yy + wh, xx] + ii[yy, xx]
+                if sc_ > top_score:
+                    top_score, pos = sc_, (xx, yy)
+        frac = top_score / total
+        cx, cy = (pos[0] + ww / 2) / bw, (pos[1] + wh / 2) / bh
+        if z == 1.0 or frac >= 0.7:
+            best = (cx, cy, z)
+    return best
 
 
 def heat_stats(maps, a, b):
@@ -216,6 +283,7 @@ def plan(src, t_in, dur, prof, words_rel, chat_rel):
     sc_ab = prof["scenes"].get("ableton")
     cam_maps = {k: motion_masks(frames, s["cam"]) for k, s in prof["scenes"].items()}
     daw_maps = motion_masks(frames, sc_ab["daw"]) if sc_ab else []
+    daw_raw = raw_motion(frames, sc_ab["daw"]) if sc_ab else []
 
     n = max(1, math.ceil(dur / WIN - 0.25))
     chat_n = [sum(1 for t in chat_rel if i * WIN - 1 <= t < (i + 1) * WIN + 1) for i in range(n)]
@@ -254,114 +322,107 @@ def plan(src, t_in, dur, prof, words_rel, chat_rel):
                 w["scene"] = fill
             changed = True
 
-    # hysteresis: talk/chat must hold 2 windows to flip (stops flicker)
-    for key in ("talk", "chat"):
-        state = wins[0][key]
-        for i, w in enumerate(wins):
-            if w[key] != state and (i + 1 >= len(wins) or wins[i + 1][key] == w[key]):
-                state = w[key]
-            w[key] = state
+    # content mode per window: "video" (a movie / footage playing in the content area) vs "screen" (Ableton, browser)
+    for w in wins:
+        w["mode"] = "screen"
+        if w["scene"] == "ableton":
+            fr_maps = [m for t, m in daw_raw if w["a"] <= t < w["b"]]
+            mot = float(np.mean([m.mean() for m in fr_maps])) if fr_maps else 0.0
+            sel = [f for t, f in frames if w["a"] <= t < w["b"]]
+            lines = ui_score(sel[len(sel) // 2], sc_ab["daw"]) if sel else 1.0
+            # movies have no straight UI lines and keep moving; Ableton/browsers are full of lines
+            if (lines < 0.02 and mot > 0.03) or mot > 0.15:
+                w["mode"] = "video"
+    # mode must hold 2 windows to flip
+    state = wins[0]["mode"]
+    for i, w in enumerate(wins):
+        if w["mode"] != state and (i + 1 >= len(wins) or wins[i + 1]["mode"] == w["mode"]):
+            state = w["mode"]
+        w["mode"] = state
 
-    # merge into shots
     shots = []
     for w in wins:
-        k = (w["scene"], w["talk"] if w["scene"] == "ableton" else False, w["chat"])
+        k = (w["scene"], w["mode"])
         if shots and shots[-1]["key"] == k:
             shots[-1]["b"] = w["b"]
         else:
             shots.append(dict(key=k, a=w["a"], b=w["b"]))
-    # absorb shots that are too short into the previous one (scene changes always allowed)
     merged = []
     for s in shots:
         if merged and s["b"] - s["a"] < MIN_SHOT and s["key"][0] == merged[-1]["key"][0]:
             merged[-1]["b"] = s["b"]
         else:
             merged.append(s)
-    shots = merged
 
-    final = shots
-
-    # turn each shot into concrete crops
+    # ---- templates (copied from the editor's cuts) -------------------------------------
+    #  main scene:   TICKER (127) / CAM full width (~608) / CONTENT zoomed on what matters
+    #                if the content is a movie: TICKER / CAM / MOVIE fit to width / STREAM CHAT strip
+    #                if 2+ people on cam: TICKER / CONTENT / CAM (bigger, at the bottom)
+    #  cam scenes:   9:16 on the person (group = everyone in frame), ticker on top
     out = []
-    for s in final:
-        scene, talk, chat = s["key"]
+    for s in merged:
+        scene, mode = s["key"]
         sc = prof["scenes"][scene]
         cam_box = px(sc["cam"], sw, sh)
-        sx = subject_x(cam_maps[scene], s["a"], s["b"], sc.get("subject_x", 0.5))
-        panels, chat_rect, cap_y, label = [], None, 1250, scene
+        panels, cap_y = [], 1250
         groups = face_groups(faces_in(frames, sc["cam"], s["a"], s["b"]))
         if scene == "framed":
-            groups = [g for g in groups if g[2] > 0.08]   # room cam: faces too small to trust, motion works better
-        if groups:
-            sx, sy = groups[0][0], groups[0][1]
-        else:
-            sy = sc.get("subject_y", 0.5)
+            groups = [g for g in groups if g[2] > 0.08]
+        sx = groups[0][0] if groups else subject_x(cam_maps[scene], s["a"], s["b"], sc.get("subject_x", 0.5))
+        tick = prof.get("ticker")
+        top = 0
+        if tick:
+            tb = px(tick, sw, sh)
+            th = even(OW * tb[3] / tb[2])
+            panels.append(dict(crop=crop_for(tb, OW / th, 0, 0.5), y=0, h=th))
+            top = th
         if scene == "ableton":
-            chat_h = 300 if chat else 0
-            daw_box = px(sc["daw"], sw, sh)
-            full_h = even(OW * daw_box[3] / daw_box[2])        # whole Ableton, full width
-            st = heat_stats(daw_maps, s["a"], s["b"])
-            zoom_ok = False
-            if st and not talk and st["mass"] > 400:
-                spread_w, spread_h = st["x1"] - st["x0"], st["y1"] - st["y0"]
-                zoom_ok = spread_w < 0.32 and spread_h < 0.45   # action is in one spot -> worth zooming
-            shot_len = s["b"] - s["a"]
-            idle = ("column" in sc and shot_len >= 6
-                    and (st is None or st["mass"] / shot_len < 40))
-            if idle:
-                # Ableton isn't doing anything: show the stream's left column (chat, word game, cam) instead
-                col = px(sc["column"], sw, sh)
-                col_h = min(OH, even(OW * col[3] / col[2]))
-                top = (OH - col_h) // 2
-                panels.append(dict(crop=crop_for(col, OW / col_h, 0.5, 0.5), y=top, h=col_h))
-                out.append(dict(a=s["a"], b=s["b"], panels=panels, chat_rect=None, cap_y=int(OH * 0.52),
-                                label="COLUMN (chat+game+cam)", overlay=False))
-                continue
-            if zoom_ok:
-                cam_h = 420 if chat else 470
-                daw_h = OH - cam_h - chat_h
-                daw_crop = crop_for(daw_box, OW / daw_h, st["cx"], st["cy"], 1.0)
-                # tighten until the window is ~2x the action area, never past 1.8x
-                for z in (1.8, 1.5, 1.25):
-                    c = crop_for(daw_box, OW / daw_h, st["cx"], st["cy"], z)
-                    if c[0] / daw_box[2] >= (st["x1"] - st["x0"]) * 2 and c[1] / daw_box[3] >= (st["y1"] - st["y0"]) * 2:
-                        daw_crop = c
-                        break
-                label = "DAW zoom"
+            people = [g for g in groups if g[3] >= 2]
+            content = px(sc["daw"], sw, sh)
+            if mode == "video":
+                cam_h = even(OW * cam_box[3] / cam_box[2])
+                vid_h = even(OW * content[3] / content[2])
+                panels.append(dict(crop=crop_for(cam_box, OW / cam_h), y=top, h=cam_h))
+                panels.append(dict(crop=crop_for(content, OW / vid_h), y=top + cam_h, h=vid_h))
+                rest = OH - (top + cam_h + vid_h)
+                if sc.get("chat") and rest > 160:
+                    cb = px(sc["chat"], sw, sh)
+                    ch = min(rest, even(OW * cb[3] / cb[2]))
+                    panels.append(dict(crop=crop_for(cb, OW / ch, 0, 0), y=OH - ch, h=ch))
+                cap_y = top + cam_h
+                label = "CAM / MOVIE / CHAT"
             else:
-                daw_h = full_h
-                cam_h = OH - daw_h - chat_h
-                daw_crop = crop_for(daw_box, OW / daw_h)
-                label = "CAM+DAW"
-            panels.append(dict(crop=crop_for(cam_box, OW / cam_h, sx, sy), y=0, h=cam_h))
-            panels.append(dict(crop=daw_crop, y=cam_h + chat_h, h=daw_h))
-            if chat:
-                chat_rect = (cam_h, chat_h)
-                label += " +CHAT"
-            cap_y = cam_h + chat_h if chat else cam_h
+                cam_h = 740 if len(people) >= 2 else even(OW * cam_box[3] / cam_box[2])
+                con_h = OH - top - cam_h
+                cx, cy, z = interest_window(frames, daw_raw, sc["daw"], s["a"], s["b"], OW / con_h)
+                con_crop = crop_for(content, OW / con_h, cx, cy, z)
+                cam_crop = crop_for(cam_box, OW / cam_h, (sum(g[0] for g in people) / len(people)) if len(people) >= 2 else 0.5, 0.5)
+                if len(people) >= 2:
+                    panels.append(dict(crop=con_crop, y=top, h=con_h))
+                    panels.append(dict(crop=cam_crop, y=top + con_h, h=cam_h))
+                    cap_y = top + con_h
+                    label = "SCREEN / GROUP CAM" + (f" zoom {z:.1f}x" if z > 1 else "")
+                else:
+                    panels.append(dict(crop=cam_crop, y=top, h=cam_h))
+                    panels.append(dict(crop=con_crop, y=top + cam_h, h=con_h))
+                    cap_y = top + cam_h
+                    label = "CAM / SCREEN" + (f" zoom {z:.1f}x" if z > 1 else "")
         else:
             people = [g for g in groups if g[3] >= 2] if scene == "fullcam" else []
             if len(people) >= 2:
-                # more than one person: never zoom on one of them - frame everybody
                 xs = [g[0] for g in people]
-                span = (max(xs) - min(xs)) + 0.3            # faces + room for shoulders
-                bw_, bh_ = cam_box[2], cam_box[3]
-                aspect = min(bw_ / bh_, max(9 / 16, span * bw_ / bh_))
+                span = (max(xs) - min(xs)) + 0.3
+                aspect = min(cam_box[2] / cam_box[3], max(9 / 16, span * cam_box[2] / cam_box[3]))
                 c = crop_for(cam_box, aspect, (max(xs) + min(xs)) / 2, 0.5)
-                ph = min(OH, even(OW / aspect))
-                panels.append(dict(crop=c, y=(OH - ph) // 2, h=ph))
-                cap_y = min(OH - 220, (OH + ph) // 2 + 90) if ph < OH else 1480
-                label = "GROUP" if ph < OH else "CAM (both in frame)"
+                ph = min(OH - top, even(OW / aspect))
+                panels.append(dict(crop=c, y=top + (OH - top - ph) // 2, h=ph))
+                label = "GROUP"
             else:
-                panels.append(dict(crop=crop_for(cam_box, OW / OH, sx, 0.5), y=0, h=OH))
-                cap_y = 1480
+                panels.append(dict(crop=crop_for(cam_box, OW / (OH - top), sx, 0.5), y=top, h=OH - top))
                 label = "CAM" if scene == "fullcam" else "ROOM/GUEST CAM"
-            if chat:
-                chat_rect = (1380 if label != "GROUP" else 1560, 300)
-                cap_y = 1300 if label != "GROUP" else cap_y
-                label += " +CHAT"
-        out.append(dict(a=s["a"], b=s["b"], panels=panels, chat_rect=chat_rect, cap_y=cap_y,
-                        label=label, overlay=scene != "ableton"))
+            cap_y = 1480
+        out.append(dict(a=s["a"], b=s["b"], panels=panels, chat_rect=None, cap_y=cap_y,
+                        label=label, overlay=False))
     merged_out = []
     for o in out:
         if merged_out and merged_out[-1]["label"] == o["label"] and merged_out[-1]["panels"] == o["panels"]:
