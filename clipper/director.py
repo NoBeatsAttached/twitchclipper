@@ -79,8 +79,31 @@ def trim_black(frames, box):
         t += 1
     while b > bh * 0.85 and rows[b - 1] < dark:
         b -= 1
+    # thin border lines (light or dark) hugging the edge: anything in the outer 10px that
+    # looks nothing like the picture just inside it gets cut too
+    ref = 12
+    def off(v, inner):
+        return abs(float(v) - float(inner)) > 18
+    k = 0
+    while k < 10 and r - k - 1 > ref and off(cols[r - k - 1], cols[r - ref]):
+        k += 1
+    r -= k
+    k = 0
+    while k < 10 and l + k + ref < bw and off(cols[l + k], cols[l + ref]):
+        k += 1
+    l += k
+    k = 0
+    while k < 10 and b - k - 1 > ref and off(rows[b - k - 1], rows[b - ref]):
+        k += 1
+    b -= k
+    k = 0
+    while k < 10 and t + k + ref < bh and off(rows[t + k], rows[t + ref]):
+        k += 1
+    t += k
     if (l, r, t, b) == (0, bw, 0, bh):
-        return box
+        # still step inside by a hair - stream borders are often 1px lines too faint to measure
+        l, r, t, b = 2, bw - 2, 2, bh - 2
+        return [(x + l) / w, (y + t) / h, (r - l) / w, (b - t) / h]
     pad = 2  # step a couple px inside the edge so no dark line survives scaling
     l = min(l + pad, bw - 2) if l else 0
     r = max(r - pad, l + 2) if r < bw else bw
