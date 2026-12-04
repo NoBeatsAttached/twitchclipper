@@ -592,9 +592,14 @@ def write_reports(clips, info, vid):
 
 # ---------------------------------------------------------------- main
 
+FRIENDLY = {"g-rex": "grex", "other streamer": "auto", "simple - full screen": "blur",
+            "simple - center crop": "center"}
+
+
 def load_layout(name):
     presets = json.loads((ROOT / "presets.json").read_text())
     name = (name or "blur").strip()
+    name = FRIENDLY.get(name.lower(), name)
     if name in presets:
         return presets[name]
     if name == "auto":
@@ -688,6 +693,7 @@ def main():
         name = f"{i:02d}_{twitch_t(a)}.mp4"
         cuts = ""
         want = (args.output or "vertical").lower()
+        want = {"edited clips + raw cuts": "both", "edited clips only": "vertical", "raw cuts only": "raw"}.get(want, want)
         if want in ("raw", "both"):
             (OUT / "raw").mkdir(exist_ok=True)
             run(["ffmpeg", "-v", "error", "-y", "-ss", f"{max(0, a - t0):.3f}", "-i", src, "-t", f"{dur:.3f}",

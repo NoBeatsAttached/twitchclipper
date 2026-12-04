@@ -4,34 +4,34 @@ on:
   workflow_dispatch:
     inputs:
       vod:
-        description: "Twitch VOD link (or just the number)"
+        description: "Twitch VOD link"
         required: true
       clips:
         description: "How many clips"
         default: "10"
       length:
-        description: "Target clip length in seconds"
-        default: "35"
+        description: "Clip length (seconds)"
+        default: "45"
       layout:
-        description: "Layout. grex = auto-editor for G-REX's scenes. auto = auto-editor for any cam stream. blur/center = simple."
+        description: "Stream"
         type: choice
-        default: grex
-        options: [grex, auto, blur, center, grex-queue, facecam-bottom-left, facecam-top-right]
+        default: "G-REX"
+        options: ["G-REX", "Other streamer", "Simple - full screen", "Simple - center crop"]
       output:
-        description: "vertical = edited 9:16 clips. raw = untouched 16:9 cuts for a human editor. both = both."
+        description: "What you get back"
         type: choice
-        default: both
-        options: [both, vertical, raw]
+        default: "Edited clips + raw cuts"
+        options: ["Edited clips + raw cuts", "Edited clips only", "Raw cuts only"]
       captions:
-        description: "Burn in captions"
+        description: "Captions"
         type: boolean
         default: true
       ranges:
-        description: "OPTIONAL - your own timestamps instead of auto-pick, e.g. 1:02:30-1:03:10, 2:15:00-2:15:45"
+        description: "Optional - pick your own moments (1:02:30-1:03:10, 2:15:00-2:15:45)"
         required: false
         default: ""
       window:
-        description: "OPTIONAL - only search part of the VOD, e.g. 0:30:00-3:00:00"
+        description: "Optional - only search this part (2:00:00-3:20:00)"
         required: false
         default: ""
 
