@@ -464,7 +464,15 @@ def plan(src, t_in, dur, prof, words_rel, chat_rel):
                     cap_y = top + cam_h
                     label = "CAM / SCREEN" + (f" zoom {z:.1f}x" if z > 1 else "")
         else:
-            people = [g for g in groups if g[3] >= 2] if scene == "fullcam" else []
+            people = []
+            if scene == "fullcam":
+                # full cam: never crop - show the whole room, fit to width, for context
+                ph = even(OW * cam_box[3] / cam_box[2])
+                y0 = top + max(0, (OH - top - ph) // 2 - 120)
+                panels.append(dict(crop=crop_for(cam_box, OW / ph), y=y0, h=ph))
+                out.append(dict(a=s["a"], b=s["b"], panels=panels, chat_rect=None,
+                                cap_y=min(OH - 200, y0 + ph + 110), label="FULL CAM", overlay=False))
+                continue
             if len(people) >= 2:
                 xs = [g[0] for g in people]
                 span = (max(xs) - min(xs)) + 0.3
