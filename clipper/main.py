@@ -47,15 +47,48 @@ def run(cmd, **kw):
     return subprocess.run(cmd, **kw)
 
 
+def is_twitch(vid):
+    return bool(vid) and str(vid).isdigit()
+
+
+def platform(vid):
+    if is_twitch(vid):
+        return "twitch"
+    u = str(vid).lower()
+    if "kick.com" in u:
+        return "kick"
+    if "youtube.com" in u or "youtu.be" in u:
+        return "youtube"
+    return "other"
+
+
 def vod_url(vid):
-    return f"https://www.twitch.tv/videos/{vid}"
+    return f"https://www.twitch.tv/videos/{vid}" if is_twitch(vid) else str(vid)
+
+
+def link_at(vid, t):
+    """Link that jumps to time t, where the platform supports it."""
+    t = int(t)
+    p = platform(vid)
+    if p == "twitch":
+        return f"{vod_url(vid)}?t={t // 3600}h{t % 3600 // 60}m{t % 60}s"
+    if p == "youtube":
+        return f"{vod_url(vid)}{'&' if '?' in vod_url(vid) else '?'}t={t}s"
+    if p == "kick":
+        return f"{vod_url(vid)}{'&' if '?' in vod_url(vid) else '?'}t={t}"
+    return vod_url(vid)
 
 
 def parse_vod_id(s):
-    m = re.search(r"(\d{6,})", s or "")
-    if not m:
-        sys.exit(f"Couldn't find a VOD ID in '{s}'. Paste a link like https://www.twitch.tv/videos/1234567890")
-    return m.group(1)
+    s = (s or "").strip()
+    m = re.search(r"twitch\.tv/videos/(\d+)", s)
+    if m:
+        return m.group(1)
+    if re.fullmatch(r"\d{6,}", s):
+        return s
+    if s.startswith("http"):
+        return s          # Kick, YouTube, anything yt-dlp can read
+    sys.exit(f"Couldn't read '{s}'. Paste a full VOD link (Twitch, Kick, YouTube...).")
 
 
 def parse_time(s):
@@ -121,13 +154,13 @@ def tdl_auth():
 
 def get_info(vid):
     try:
-        r = run(["yt-dlp", "-J", "--no-warnings"] + ytdlp_auth() + [vod_url(vid)], capture_output=True, text=True)
+        r = run(["yt-dlp", "-J", "--no-warnings"] + ytdlp_auth(vid) + [vod_url(vid)], capture_output=True, text=True)
         return json.loads(r.stdout)
     except subprocess.CalledProcessError as e:
         log("yt-dlp couldn't read the VOD info:\n" + (e.stderr or "")[-1500:])
     except Exception as e:
         log("yt-dlp info failed:", e)
-    exe = tdl_exe()
+    exe = tdl_exe() if is_twitch(vid) else None
     if exe:
         try:
             r = run([exe, "info", "--id", vid, "--format", "raw"] + tdl_auth(), capture_output=True, text=True)
@@ -136,10 +169,12 @@ def get_info(vid):
             return {"title": v.get("title") or f"VOD {vid}", "duration": v.get("lengthSeconds") or 0}
         except Exception as e:
             log("TwitchDownloader info failed too:", e)
-    return {"title": f"VOD {vid}", "duration": 0}
+    return {"title": f"VOD {vid}" if is_twitch(vid) else "VOD", "duration": 0}
 
 
-def ytdlp_auth():
+def ytdlp_auth(vid=None):
+    if vid is not None and not is_twitch(vid):
+        return []
     tok = os.environ.get("TWITCH_OAUTH", "").strip()
     if tok.lower().startswith("oauth:"):
         tok = tok[6:]
@@ -151,13 +186,16 @@ def ytdlp_auth():
     return ["--cookies", str(jar)]
 
 
-def ytdlp_or_tdl(ytdlp_args, tdl_args, label):
+def ytdlp_or_tdl(ytdlp_args, tdl_args, label, vid=None):
     """Try yt-dlp first; if Twitch blocks it, fall back to TwitchDownloaderCLI."""
     try:
-        run(["yt-dlp", "--no-warnings", "--no-part"] + ytdlp_auth() + ytdlp_args, capture_output=True, text=True)
+        run(["yt-dlp", "--no-warnings", "--no-part"] + ytdlp_auth(vid) + ytdlp_args, capture_output=True, text=True)
         return True
     except subprocess.CalledProcessError as e:
         log(f"yt-dlp failed on {label}:\n" + (e.stderr or "")[-1500:])
+    if vid is not None and not is_twitch(vid):
+        sys.exit(f"Couldn't download {label} from {platform(vid)}. The yt-dlp error is above. "
+                 "If the VOD is private or subscriber-only on that site, it can't be downloaded.")
     exe = tdl_exe()
     if not exe:
         sys.exit(f"Couldn't download {label}: yt-dlp failed and TwitchDownloaderCLI isn't installed.")
@@ -173,12 +211,15 @@ def download_audio(vid):
     have = list(WORK.glob("audio.*"))
     if have:
         return have[0]
-    ytdlp_or_tdl(["-f", "Audio_Only/bestaudio/worst", "-o", str(WORK / "audio.%(ext)s"), vod_url(vid)],
-                 ["--id", vid, "-q", "Audio", "-o", str(WORK / "audio.mp4")], "the VOD audio")
+    ytdlp_or_tdl(["-f", "Audio_Only/bestaudio/ba/worst", "-o", str(WORK / "audio.%(ext)s"), vod_url(vid)],
+                 ["--id", str(vid), "-q", "Audio", "-o", str(WORK / "audio.mp4")], "the VOD audio", vid)
     return next(WORK.glob("audio.*"))
 
 
 def download_chat(vid):
+    if not is_twitch(vid):
+        log(f"No chat download for {platform(vid)} VODs - picking moments from the audio.")
+        return None
     path = WORK / "chat.json"
     if path.exists():
         return path
@@ -197,11 +238,11 @@ def download_chat(vid):
 def download_section(vid, a, b, idx):
     for f in WORK.glob(f"src_{idx:02d}.*"):
         f.unlink()
-    ytdlp_or_tdl(["-f", "1080p60/1080p/1080p30/best[height<=1080]/best",
+    ytdlp_or_tdl(["-f", "1080p60/1080p/1080p30/bv*[height<=1080]+ba/b[height<=1080]/best",
                   "--download-sections", f"*{a:.2f}-{b:.2f}",
                   "-o", str(WORK / f"src_{idx:02d}.%(ext)s"), vod_url(vid)],
                  ["--id", vid, "-q", "1080p60", "-b", f"{int(a)}s", "-e", f"{int(math.ceil(b))}s",
-                  "-o", str(WORK / f"src_{idx:02d}.mp4")], f"clip {idx}")
+                  "-o", str(WORK / f"src_{idx:02d}.mp4")], f"clip {idx}", vid)
     return next(WORK.glob(f"src_{idx:02d}.*"))
 
 
@@ -554,7 +595,7 @@ def write_reports(clips, info, vid):
     title = info.get("title", "VOD")
     tl = [f"{title}", ""]
     for c in clips:
-        link = f"  {vod_url(vid)}?t={twitch_t(c['start'])}" if vid else ""
+        link = f"  {link_at(vid, c['start'])}" if vid else ""
         tl.append(f"#{c['n']:02d}  {hms(c['start'])} -> {hms(c['end'])}  ({c['length']:.0f}s)  {c['why']}{link}")
         if c["transcript"]:
             tl.append(f"      \"{c['transcript'][:140]}\"")
@@ -562,7 +603,7 @@ def write_reports(clips, info, vid):
     (OUT / "clips.json").write_text(json.dumps({"vod": vid, "title": title, "clips": clips}, indent=2))
     rows = []
     for c in clips:
-        link = f"{vod_url(vid)}?t={twitch_t(c['start'])}" if vid else ""
+        link = link_at(vid, c["start"]) if vid else ""
         vsrc = c["file"] if (OUT / c["file"]).exists() else f"raw/{c['file']}"
         rows.append(f"<div class=c><video src='{html.escape(vsrc)}' controls preload=metadata></video>"
                     f"<div><b>#{c['n']}</b> · {hms(c['start'])} · {c['length']:.0f}s · score {c['score']:.1f}"
@@ -581,7 +622,7 @@ def write_reports(clips, info, vid):
                  "Download them from **Artifacts** at the bottom of this page.", "",
                  "| # | VOD time | Length | Score | Why | Shots | What's said |", "|---|---|---|---|---|---|---|"]
         for c in clips:
-            t = f"[{hms(c['start'])}]({vod_url(vid)}?t={twitch_t(c['start'])})" if vid else hms(c["start"])
+            t = f"[{hms(c['start'])}]({link_at(vid, c['start'])})" if vid else hms(c["start"])
             said = c["transcript"][:90].replace("|", "/") or "—"
             lines.append(f"| {c['n']} | {t} | {c['length']:.0f}s | {c['score']:.1f} | {c['why']} | {c.get('cuts') or '—'} | {said} |")
         lines += ["", "Want a different cut? Re-run with **my own timestamps** filled in, e.g. "
@@ -641,7 +682,7 @@ def main():
     else:
         vid = parse_vod_id(args.vod)
         info = get_info(vid)
-        log(f"VOD {vid}: {info.get('title')} ({hms(info.get('duration') or 0)})")
+        log(f"{platform(vid)} VOD: {info.get('title')} ({hms(info.get('duration') or 0)})")
         audio = download_audio(vid)
         chat_path = args.chat or download_chat(vid)
 

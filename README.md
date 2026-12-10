@@ -1,6 +1,6 @@
 # twitchclipper
 
-Give it a Twitch VOD link. Get vertical clips back. Runs free on GitHub Actions, so you don't need to install anything.
+Give it a VOD link from Twitch, Kick or YouTube. Get vertical clips back. Runs free on GitHub Actions, so you don't need to install anything.
 
 ## What it does
 
@@ -33,6 +33,10 @@ Works from the GitHub mobile site too.
 ### Your own layout
 
 Take a screenshot of your stream. Measure your face cam and your main content as `[x, y, width, height]` in fractions of the frame (box left edge ÷ screenshot width, and so on). Add them to `presets.json`, then add the name to the `layout` options in `.github/workflows/clip.yml`.
+
+## Kick, YouTube and other sites
+
+Paste the VOD link the same way. Everything works except chat: chat history can only be downloaded from Twitch, so on other sites the moments are picked from the audio (loudness, drops, what's said). The **Other streamer** layout works for any cam stream; **G-REX** is measured off G-REX's OBS scenes.
 
 ## Limits
 
